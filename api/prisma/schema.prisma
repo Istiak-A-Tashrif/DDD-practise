@@ -1,0 +1,279 @@
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["multiSchema"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  schemas  = ["employer_profile", "identity_access"]
+}
+
+model EmployerProfile {
+  id                  String   @id @db.Uuid
+  userId              String   @unique @map("user_id") @db.Uuid
+  status              String   @map("status")
+  companyName         String   @map("company_name")
+  email               String   @map("email")
+  mobile              String   @map("mobile")
+  companyIdentifier   String   @unique @map("company_identifier")
+  website             String?  @map("website")
+  industry            String?  @map("industry")
+  companySize         String?  @map("company_size")
+  address             Json?    @map("address")
+  description         String?  @map("description")
+  logo                Json?    @map("logo")
+  verification        Json     @map("verification")
+  completeness        Json     @map("completeness")
+  statusBeforeSuspend String?  @map("status_before_suspend")
+  createdOnUtc        DateTime @map("created_on_utc")
+  updatedOnUtc        DateTime @map("updated_on_utc")
+  version             Int      @default(0) @map("version")
+
+  images    CompanyImage[]
+  documents SupplementaryDocument[]
+  shortlists Shortlist[]
+
+  @@map("employer_profiles")
+  @@schema("employer_profile")
+}
+
+model CompanyImage {
+  id                String   @id @db.Uuid
+  employerProfileId String   @map("employer_profile_id") @db.Uuid
+  storageKey        String   @map("storage_key")
+  originalFileName  String   @map("original_file_name")
+  mimeType          String   @map("mime_type")
+  sizeBytes         BigInt   @map("size_bytes")
+  scanStatus        String   @map("scan_status")
+  scannedOnUtc      DateTime? @map("scanned_on_utc")
+  uploadedOnUtc     DateTime @map("uploaded_on_utc")
+
+  employerProfile EmployerProfile @relation(fields: [employerProfileId], references: [id], onDelete: Cascade)
+
+  @@map("company_images")
+  @@schema("employer_profile")
+}
+
+model SupplementaryDocument {
+  id                String   @id @db.Uuid
+  employerProfileId String   @map("employer_profile_id") @db.Uuid
+  storageKey        String   @map("storage_key")
+  originalFileName  String   @map("original_file_name")
+  mimeType          String   @map("mime_type")
+  sizeBytes         BigInt   @map("size_bytes")
+  kind              String   @map("kind")
+  scanStatus        String   @map("scan_status")
+  scannedOnUtc      DateTime? @map("scanned_on_utc")
+  uploadedOnUtc     DateTime @map("uploaded_on_utc")
+
+  employerProfile EmployerProfile @relation(fields: [employerProfileId], references: [id], onDelete: Cascade)
+
+  @@map("supplementary_documents")
+  @@schema("employer_profile")
+}
+
+model Shortlist {
+  id                String   @id @db.Uuid
+  employerProfileId String   @map("employer_profile_id") @db.Uuid
+  name              String   @map("name")
+  isDeleted         Boolean  @default(false) @map("is_deleted")
+  createdOnUtc      DateTime @map("created_on_utc")
+  updatedOnUtc      DateTime @map("updated_on_utc")
+  version           Int      @default(0) @map("version")
+
+  employerProfile EmployerProfile @relation(fields: [employerProfileId], references: [id], onDelete: Cascade)
+  members         ShortlistMember[]
+
+  @@map("shortlists")
+  @@schema("employer_profile")
+}
+
+model ShortlistMember {
+  id               String   @id @db.Uuid
+  shortlistId      String   @map("shortlist_id") @db.Uuid
+  candidateUserId  String   @map("candidate_user_id") @db.Uuid
+  matchScore       Int?     @map("match_score")
+  addedOnUtc       DateTime @map("added_on_utc")
+
+  shortlist Shortlist @relation(fields: [shortlistId], references: [id], onDelete: Cascade)
+
+  @@unique([shortlistId, candidateUserId])
+  @@map("shortlist_members")
+  @@schema("employer_profile")
+}
+
+model DashboardPosting {
+  postingId      String   @id @map("posting_id") @db.Uuid
+  employerUserId String   @map("employer_user_id") @db.Uuid
+  title          String   @map("title")
+  status         String   @map("status")
+  lastEventOnUtc DateTime @map("last_event_on_utc")
+
+  @@map("dashboard_postings")
+  @@schema("employer_profile")
+}
+
+model OutboxMessage {
+  id            String    @id @db.Uuid
+  type          String
+  content       Json
+  occurredOnUtc DateTime  @map("occurred_on_utc")
+  processedOnUtc DateTime? @map("processed_on_utc")
+  error         String?
+
+  @@map("outbox_messages")
+  @@schema("employer_profile")
+}
+
+model InboxMessage {
+  eventId        String   @id @map("event_id") @db.Uuid
+  processedOnUtc DateTime @map("processed_on_utc")
+
+  @@map("inbox_messages")
+  @@schema("employer_profile")
+}
+
+model UserAccount {
+  id                 String   @id @db.Uuid
+  email              String   @unique @map("email")
+  mobile             String   @unique @map("mobile")
+  passwordAlgorithm  String   @map("password_algorithm")
+  passwordHash       String   @map("password_hash")
+  passwordHistory    Json     @map("password_history")
+  role               String   @map("role")
+  status             String   @map("status")
+  permissions        Json     @map("permissions")
+  lockState          Json     @map("lock_state")
+  mfa                Json     @map("mfa")
+  identityVerified   Boolean  @default(false) @map("identity_verified")
+  suspendedReason    String?  @map("suspended_reason")
+  activatedOnUtc     DateTime? @map("activated_on_utc")
+  deactivatedOnUtc   DateTime? @map("deactivated_on_utc")
+  createdOnUtc       DateTime @map("created_on_utc")
+  updatedOnUtc       DateTime @map("updated_on_utc")
+  version            Int      @default(0) @map("version")
+
+  sessions           Session[]
+  trustedDevices     TrustedDevice[]
+  backupCodes        BackupCode[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("user_accounts")
+  @@schema("identity_access")
+}
+
+model Session {
+  id                String   @id @db.Uuid
+  userAccountId     String   @map("user_account_id") @db.Uuid
+  channel           String   @map("channel")
+  deviceFingerprint String   @map("device_fingerprint")
+  refreshTokenHash  String   @map("refresh_token_hash")
+  issuedOnUtc       DateTime @map("issued_on_utc")
+  lastSeenUtc       DateTime @map("last_seen_utc")
+  expiresOnUtc      DateTime @map("expires_on_utc")
+  revokedOnUtc      DateTime? @map("revoked_on_utc")
+
+  userAccount       UserAccount @relation(fields: [userAccountId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+  @@schema("identity_access")
+}
+
+model TrustedDevice {
+  id                String   @id @db.Uuid
+  userAccountId     String   @map("user_account_id") @db.Uuid
+  deviceFingerprint String   @map("device_fingerprint")
+  label             String   @map("label")
+  trustedUntilUtc   DateTime @map("trusted_until_utc")
+
+  userAccount       UserAccount @relation(fields: [userAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([userAccountId, deviceFingerprint])
+  @@map("trusted_devices")
+  @@schema("identity_access")
+}
+
+model BackupCode {
+  id            String   @id @db.Uuid
+  userAccountId String   @map("user_account_id") @db.Uuid
+  codeHash      String   @map("code_hash")
+  usedOnUtc     DateTime? @map("used_on_utc")
+
+  userAccount   UserAccount @relation(fields: [userAccountId], references: [id], onDelete: Cascade)
+
+  @@map("backup_codes")
+  @@schema("identity_access")
+}
+
+model PasswordResetToken {
+  id            String   @id @db.Uuid
+  userAccountId String   @map("user_account_id") @db.Uuid
+  tokenHash     String   @map("token_hash")
+  issuedOnUtc   DateTime @map("issued_on_utc")
+  expiresOnUtc  DateTime @map("expires_on_utc")
+  usedOnUtc     DateTime? @map("used_on_utc")
+
+  userAccount   UserAccount @relation(fields: [userAccountId], references: [id], onDelete: Cascade)
+
+  @@map("password_reset_tokens")
+  @@schema("identity_access")
+}
+
+model OtpChallenge {
+  id             String   @id @db.Uuid
+  userAccountId  String   @map("user_account_id") @db.Uuid
+  purpose        String   @map("purpose")
+  codeHash       String   @map("code_hash")
+  status         String   @map("status")
+  attemptCount   Int      @default(0) @map("attempt_count")
+  maxAttempts    Int      @map("max_attempts")
+  issuedOnUtc    DateTime @map("issued_on_utc")
+  expiresOnUtc   DateTime @map("expires_on_utc")
+  verifiedOnUtc  DateTime? @map("verified_on_utc")
+  version        Int      @default(0) @map("version")
+
+  @@map("otp_challenges")
+  @@schema("identity_access")
+}
+
+model RevokedToken {
+  tokenIdOrRefreshHash String   @id @map("token_id_or_refresh_hash")
+  revokedOnUtc         DateTime @map("revoked_on_utc")
+  expiresOnUtc         DateTime @map("expires_on_utc")
+
+  @@map("revoked_tokens")
+  @@schema("identity_access")
+}
+
+model AdminActionLog {
+  id             String   @id @db.Uuid
+  adminUserId    String   @map("admin_user_id") @db.Uuid
+  actionType     String   @map("action_type")
+  targetUserId   String   @map("target_user_id") @db.Uuid
+  reason         String?  @map("reason")
+  occurredOnUtc  DateTime @map("occurred_on_utc")
+
+  @@map("admin_action_log")
+  @@schema("identity_access")
+}
+
+model IdentityAccessOutboxMessage {
+  id            String    @id @db.Uuid
+  type          String
+  content       Json
+  occurredOnUtc DateTime  @map("occurred_on_utc")
+  processedOnUtc DateTime? @map("processed_on_utc")
+  error         String?
+
+  @@map("outbox_messages")
+  @@schema("identity_access")
+}
+
+model IdentityAccessInboxMessage {
+  eventId        String   @id @map("event_id") @db.Uuid
+  processedOnUtc DateTime @map("processed_on_utc")
+
+  @@map("inbox_messages")
+  @@schema("identity_access")
+}
