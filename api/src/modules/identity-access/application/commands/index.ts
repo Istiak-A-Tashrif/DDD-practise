@@ -28,6 +28,9 @@ export * from './refresh-access-token.handler';
 export * from './revoke-token.command';
 export * from './revoke-token.handler';
 
+export * from './logout.command';
+export * from './logout.handler';
+
 export * from './logout-all-sessions.command';
 export * from './logout-all-sessions.handler';
 

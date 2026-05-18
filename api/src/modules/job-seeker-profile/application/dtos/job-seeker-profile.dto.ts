@@ -28,5 +28,9 @@ export interface PublicProfileDto {
 export interface JobSeekerProfileDto {
   id: string;
   status: string;
-  // Full profile fields...
+  fullName: string;
+  email: string;
+  completenessPercentage: number;
+  missingSections: string[];
+  isLevel2Complete: boolean;
 }

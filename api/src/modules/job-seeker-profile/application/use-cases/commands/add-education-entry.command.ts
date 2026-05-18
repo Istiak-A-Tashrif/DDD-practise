@@ -1,9 +1,8 @@
 import { Result, Error } from '@building-blocks/domain';
+import { Inject } from '@nestjs/common';
 import { ICommandHandler, CommandHandler } from '@nestjs/cqrs';
 import { IJobSeekerProfileRepository, IProfileHistoryRepository, IUnitOfWork } from '../../ports/repositories.port';
 import { DateRange } from '../../../domain/value-objects/date-range.vo';
-import { EducationEntry } from '../../../domain/entities/education-entry.entity';
-import { v4 as uuidv4 } from 'uuid';
 
 export class AddEducationEntryCommand {
   constructor(
@@ -19,9 +18,9 @@ export class AddEducationEntryCommand {
 @CommandHandler(AddEducationEntryCommand)
 export class AddEducationEntryCommandHandler implements ICommandHandler<AddEducationEntryCommand, Result<void>> {
   constructor(
-    private readonly profileRepo: IJobSeekerProfileRepository,
-    private readonly historyRepo: IProfileHistoryRepository,
-    private readonly uow: IUnitOfWork
+    @Inject('IJobSeekerProfileRepository') private readonly profileRepo: IJobSeekerProfileRepository,
+    @Inject('IProfileHistoryRepository') private readonly historyRepo: IProfileHistoryRepository,
+    @Inject('IUnitOfWork') private readonly uow: IUnitOfWork
   ) {}
 
   async execute(command: AddEducationEntryCommand): Promise<Result<void>> {
@@ -31,11 +30,13 @@ export class AddEducationEntryCommandHandler implements ICommandHandler<AddEduca
     const dateRangeResult = DateRange.create(command.start, command.end);
     if (dateRangeResult.isFailure) return Result.failure(dateRangeResult.error!);
 
-    const entryResult = EducationEntry.create(uuidv4(), command.degree, command.institution, dateRangeResult.value!, command.gpa);
-    if (entryResult.isFailure) return Result.failure(entryResult.error!);
-
-    profile.education.push(entryResult.value!);
-    // In a full implementation, you would call profile.addEducation(...) to trigger recalculations and events
+    const addResult = profile.addEducation(
+      command.degree,
+      command.institution,
+      dateRangeResult.value!,
+      command.gpa
+    );
+    if (addResult.isFailure) return Result.failure(addResult.error!);
 
     const history = await this.historyRepo.getByProfileId(profile.id);
     if (history) {

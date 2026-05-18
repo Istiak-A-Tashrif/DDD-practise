@@ -5,15 +5,18 @@ import { EmployerProfileController } from './api/controllers/employer-profile.co
 import { RegisterEmployerHandler } from './application/commands/register-employer.handler';
 import { CompleteEmployerLevel2Handler } from './application/commands/complete-employer-l2.handler';
 import { RequestEmployerVerificationHandler } from './application/commands/request-verification.handler';
+import {
+  UploadEmployerLogoHandler,
+  UploadCompanyImageHandler,
+  CreateShortlistHandler,
+} from './application/commands/upload-assets.handler';
 import { GetMyEmployerProfileHandler } from './application/queries/get-my-profile.handler';
 import { PrismaEmployerProfileRepository } from './infrastructure/persistence/repositories/prisma-employer-profile.repository';
 import { PrismaShortlistRepository } from './infrastructure/persistence/repositories/prisma-shortlist.repository';
 import { PrismaUnitOfWork } from './infrastructure/persistence/prisma-unit-of-work';
-import { 
-  IdentityProvisioningStubAdapter, 
-  VirusScannerStubAdapter, 
-  ObjectStorageStubAdapter 
-} from './infrastructure/adapters/stub-adapters';
+import { VirusScannerStubAdapter, ObjectStorageStubAdapter } from './infrastructure/adapters/stub-adapters';
+import { IdentityProvisioningApiToken } from '../identity-access/contracts';
+import { IdentityProvisioningAdapter } from './infrastructure/adapters/identity-provisioning.adapter';
 import { EmployerProfilePublicApiImpl } from './infrastructure/adapters/public-api-impl';
 import { EmployerProfilePublicApi } from './contracts/api/public-api';
 import { OutboxRelay } from './infrastructure/background/outbox-relay';
@@ -22,6 +25,9 @@ const CommandHandlers = [
   RegisterEmployerHandler,
   CompleteEmployerLevel2Handler,
   RequestEmployerVerificationHandler,
+  UploadEmployerLogoHandler,
+  UploadCompanyImageHandler,
+  CreateShortlistHandler,
 ];
 
 const QueryHandlers = [
@@ -51,7 +57,7 @@ import { IdentityAccessModule } from '../identity-access/identity-access.module'
     },
     {
       provide: 'IdentityProvisioningApi',
-      useClass: IdentityProvisioningStubAdapter,
+      useClass: IdentityProvisioningAdapter,
     },
     {
       provide: 'VirusScanner',

@@ -1,4 +1,5 @@
 import { Result } from '@building-blocks/domain';
+import { Inject } from '@nestjs/common';
 import { ICommandHandler, CommandHandler } from '@nestjs/cqrs';
 import { IIdentityProvisioningApi } from '../../ports/identity-provisioning.port';
 import { IJobSeekerProfileRepository, IProfileHistoryRepository, IUnitOfWork } from '../../ports/repositories.port';
@@ -24,10 +25,10 @@ export class RegisterJobSeekerCommand {
 @CommandHandler(RegisterJobSeekerCommand)
 export class RegisterJobSeekerCommandHandler implements ICommandHandler<RegisterJobSeekerCommand, Result<string>> {
   constructor(
-    private readonly identityApi: IIdentityProvisioningApi,
-    private readonly profileRepo: IJobSeekerProfileRepository,
-    private readonly historyRepo: IProfileHistoryRepository,
-    private readonly uow: IUnitOfWork
+    @Inject('IIdentityProvisioningApi') private readonly identityApi: IIdentityProvisioningApi,
+    @Inject('IJobSeekerProfileRepository') private readonly profileRepo: IJobSeekerProfileRepository,
+    @Inject('IProfileHistoryRepository') private readonly historyRepo: IProfileHistoryRepository,
+    @Inject('IUnitOfWork') private readonly uow: IUnitOfWork
   ) {}
 
   async execute(command: RegisterJobSeekerCommand): Promise<Result<string>> {
@@ -48,7 +49,7 @@ export class RegisterJobSeekerCommandHandler implements ICommandHandler<Register
       return Result.failure(provisionResult.error!); // Propagate E-REG-DUPLICATE etc.
     }
     
-    const userId = provisionResult.value!.userId;
+    const userId = (provisionResult.value as { userId: string }).userId;
     const profileId = uuidv4();
 
     // 3. Register Aggregate

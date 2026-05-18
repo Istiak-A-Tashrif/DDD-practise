@@ -6,7 +6,7 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
-  schemas  = ["employer_profile", "identity_access"]
+  schemas  = ["employer_profile", "identity_access", "job_seeker_profile"]
 }
 
 model EmployerProfile {
@@ -276,4 +276,51 @@ model IdentityAccessInboxMessage {
 
   @@map("inbox_messages")
   @@schema("identity_access")
+}
+
+model JobSeekerProfile {
+  id              String   @id @db.Uuid
+  userId          String   @unique @map("user_id") @db.Uuid
+  status          String
+  firstName       String   @map("first_name")
+  lastName        String   @map("last_name")
+  email           String
+  mobile          String
+  gender          String
+  preferences     Json?
+  currentAddress  Json?    @map("current_address")
+  permanentAddress Json?   @map("permanent_address")
+  recentSalary    Json?    @map("recent_salary")
+  visibility      String
+  publicSharing   Json     @map("public_sharing")
+  publicSlug      String?  @unique @map("public_slug")
+  verification    Json
+  hasActiveResume Boolean  @default(false) @map("has_active_resume")
+  completeness    Json
+  createdOnUtc    DateTime @map("created_on_utc")
+  updatedOnUtc    DateTime @map("updated_on_utc")
+  version         Int      @default(0)
+
+  @@map("job_seeker_profiles")
+  @@schema("job_seeker_profile")
+}
+
+model JobSeekerOutboxMessage {
+  id            String    @id @db.Uuid
+  type          String
+  content       Json
+  occurredOnUtc DateTime  @map("occurred_on_utc")
+  processedOnUtc DateTime? @map("processed_on_utc")
+  error         String?
+
+  @@map("outbox_messages")
+  @@schema("job_seeker_profile")
+}
+
+model JobSeekerInboxMessage {
+  eventId        String   @id @map("event_id") @db.Uuid
+  processedOnUtc DateTime @map("processed_on_utc")
+
+  @@map("inbox_messages")
+  @@schema("job_seeker_profile")
 }

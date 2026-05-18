@@ -42,8 +42,18 @@ import {
   SuspendUserAccountHandler,
   ReinstateUserAccountHandler,
   DeactivateAccountHandler,
-  ReactivateAccountHandler
+  ReactivateAccountHandler,
+  LogoutHandler
 } from './application/commands';
+import {
+  GetMyAccountHandler,
+  GetMySessionsHandler,
+  GetMfaStatusHandler,
+  ListUsersHandler,
+  GetUserAsAdminHandler,
+  GetAdminActionLogHandler
+} from './application/queries';
+import { GovernmentIdentityVerifiedInboxHandler } from './infrastructure/inbox/government-identity-verified.handler';
 
 const CommandHandlers = [
   ProvisionCredentialHandler,
@@ -64,7 +74,17 @@ const CommandHandlers = [
   SuspendUserAccountHandler,
   ReinstateUserAccountHandler,
   DeactivateAccountHandler,
-  ReactivateAccountHandler
+  ReactivateAccountHandler,
+  LogoutHandler
+];
+
+const QueryHandlers = [
+  GetMyAccountHandler,
+  GetMySessionsHandler,
+  GetMfaStatusHandler,
+  ListUsersHandler,
+  GetUserAsAdminHandler,
+  GetAdminActionLogHandler
 ];
 
 @Module({
@@ -72,7 +92,9 @@ const CommandHandlers = [
   controllers: [IdentityAccessController],
   providers: [
     OutboxRelay,
+    GovernmentIdentityVerifiedInboxHandler,
     ...CommandHandlers,
+    ...QueryHandlers,
     {
       provide: 'UserAccountRepository',
       useClass: PrismaUserAccountRepository
