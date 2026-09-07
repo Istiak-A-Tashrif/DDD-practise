@@ -6,6 +6,11 @@ bc_name: External Job Synchronization
 bc_class: supporting (ACL)
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Integrations Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `ExternalJobSync`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `ExternalJobSync`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -959,7 +964,7 @@ End-to-end, to pattern-match every other command against:
    d. `DuplicateJobDetector.IsDuplicate(externalRef, normalisedJob, SyncRecordRepository.GetByExternalRef, fuzzyMatch)` → if duplicate, `E-API-DUPLICATE-JOB`.
    e. `SyncRecord.StartInbound(externalRef, rawPayload, partnerId)` → `RecordNormalised(snapshot)` → `MarkSynced(internalJobId: null)` — the aggregate raises `ExternalJobIngestedIntegrationEvent`.
    f. `repository.Add(syncRecord)`; `unitOfWork.SaveChanges()`.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline writes `ExternalJobIngestedIntegrationEvent` (payload = the full `NormalisedJobPosting`) into the outbox — same transaction as the `SyncRecord` insert. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, create the `ExternalJobIngestedIntegrationEvent` outbox row (payload = the full `NormalisedJobPosting`) and persist it with the `SyncRecord` in one transaction. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes the event; **BC-4 Job Postings** consumes it and creates the mirrored posting (then BC-4's own `JobPostingPublished` fans out to BC-6 search, BC-7 matching). **BC-10 Reporting** also consumes it.
 6. **Response.** Handler returns `Result` success with the new `SyncRecordId` rendered as `job_id` (`jp_...`); the endpoint returns `201` + `{ status:"success", job_id:"jp_..." }`.
 

@@ -6,6 +6,11 @@ bc_name: Search & Discovery
 bc_class: supporting
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Discovery Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `SearchDiscovery`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `SearchDiscovery`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -653,7 +658,7 @@ End-to-end, to pattern-match every other query/command against:
    f. Build `SearchResultDto`: the ranked page + a `Recommendations` block (each `RankedJobDto.IsRecommended = true`) for logged-in seekers, empty for anonymous.
    g. `RememberSearchCriteria` on the `SearchSession` (so the form re-populates next time), and write `SearchPerformedIntegrationEvent` to the outbox.
    h. `unitOfWork.SaveChanges()`.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline writes `SearchPerformedIntegrationEvent` (with `ResultCount`) into the outbox — same transaction as the session update. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, create the `SearchPerformedIntegrationEvent` outbox row (with `ResultCount`) and persist it with the session update in one transaction. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes the integration event; BC-7 uses it as a behavior signal, BC-10 records it for analytics.
 6. **Response.** Handler returns `Result<SearchResultDto>` success; the endpoint returns `200` within the 2-second budget.
 

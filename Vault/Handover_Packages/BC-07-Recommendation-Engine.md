@@ -6,6 +6,11 @@ bc_name: Recommendation Engine
 bc_class: CORE
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Matching Intelligence Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -25,7 +30,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `RecommendationEngine`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `RecommendationEngine`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -1072,7 +1077,7 @@ End-to-end, to pattern-match every other flow against:
    e. `CandidateRankingService.RankForPosting(...)` ranks and applies the `QualificationThreshold`.
    f. `CandidatePrivacyFilter` removes `Hidden`/`ApplyOnly` candidates who did not apply; each surviving exposure is written to `recommendation_exposure_log`.
    g. `CandidateShortlist.Generate(...)` builds the aggregate; `repository.Add`; `unitOfWork.SaveChangesAsync()`.
-7. **Domain-event / outbox behavior.** After `SaveChanges`, the pipeline behavior dispatches internal domain events in-process and writes `CandidateRecommendationGeneratedIntegrationEvent` (and the `MatchComputedIntegrationEvent`s) into `outbox_messages` — same transaction.
+7. **Transactional event / outbox behavior.** Before commit, the pipeline dispatches transactional domain handlers and creates `CandidateRecommendationGeneratedIntegrationEvent` (and the `MatchComputedIntegrationEvent`s) outbox rows; scores, shortlist, and outbox rows commit in one transaction.
 8. **Relay.** The background outbox relay publishes the integration events; BC-2 (employer dashboard), BC-9 (notify employer), BC-10 (reporting) receive them.
 9. **Retrieval.** Later, the recruiter calls `GET /api/recommendations/postings/{postingId}/candidates`. `GetCandidateShortlistQuery` checks recruiter access via the `EmployerAccessApi` port, loads the shortlist, applies the recruiter's qualification-threshold filter (and "show all" bypass if requested), and returns the ranked `CandidateShortlistDto` with the "X of Y" banner count.
 

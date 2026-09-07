@@ -6,6 +6,11 @@ bc_name: Notification
 bc_class: generic
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Communications Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `Notification`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `Notification`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -414,10 +419,11 @@ This BC is a **Conformist** — it subscribes broadly and accepts upstream paylo
 | `AccountDeactivatedIntegrationEvent` | BC-1 | `UserId`, `DeactivatedOnUtc` | `Transactional` / `Normal` | Send a confirmation; **stop all future non-critical sends** (treat like global opt-out until reinstated). |
 | `UserLoginFailedIntegrationEvent` | BC-1 | `Identifier`, `Reason`, `At` | `AccountSecurity` / `High` | Security alert SMS+email (bypasses opt-out). De-dupe bursts per `US-3.6.3-03 AC-02`. |
 | `PasswordResetIntegrationEvent` | BC-1 | `UserId`, `At` | `AccountSecurity` / `High` | Send "your password was reset" confirmation. |
-| `OtpRequestedIntegrationEvent` | BC-1 | `UserId`, `Mobile`, `Email`, `OtpCode`, `Purpose` (`Registration`/`PasswordReset`/`Mfa`), `ExpiresOnUtc` | `Transactional` / `High` | **Deliver the BC-1-generated code** by SMS (and email if `Purpose == Registration`). This module never generates the code. |
+| `OtpRequestedIntegrationEvent` | BC-1 | `UserId`, `OtpChallengeId`, `Purpose` (`Registration`/`PasswordReset`/`Mfa`), `EncryptedDeliveryPayload`, `KeyId`, `ExpiresOnUtc` | `Transactional` / `High` | Decrypt the destination + BC-1-generated code in memory, deliver it by SMS (and email if `Purpose == Registration`), then discard plaintext. This module never generates or logs the code. |
 | `RoleAssignedIntegrationEvent` | BC-1 | `UserId`, `Role`, `By`, `At` | `AccountSecurity` / `Normal` | Notify role change. |
 | `EmployerVerifiedIntegrationEvent` | BC-2 | `EmployerId`, `UserId`, `VerifiedAtUtc`, `EvidenceRef` | `ApplicationUpdate` / `Normal` | Notify the employer they are verified. |
 | `EmployerVerificationFailedIntegrationEvent` | BC-2 | `EmployerId`, `UserId`, `Reason`, `At` | `ApplicationUpdate` / `High` | Notify the employer verification failed + next steps. |
+| `EmployerManualVerificationRequiredIntegrationEvent` | BC-2 | `EmployerId`, `Reason`, `EvidenceRef`, `At` | `Announcement` / `High` | Notify the MoL administrator review queue; do not tell the employer verification was finally rejected. |
 | `CandidateSavedToTalentPoolIntegrationEvent` | BC-2 | `EmployerId`, `JobSeekerUserId`, `PoolId`, `At` | `RecruiterActivity` / `Normal` | Notify the job seeker a recruiter saved them. |
 | `JobPostingExpiredIntegrationEvent` | BC-4 | `PostingId`, `EmployerUserId`, `ExpiredAtUtc` | `ApplicationUpdate` / `Normal` | Notify the employer their posting expired. |
 | `JobPostingClosedIntegrationEvent` | BC-4 | `PostingId`, `EmployerUserId`, `Reason`, `At` | `ApplicationUpdate` / `Normal` | Notify employer + applicants the posting closed. |
@@ -429,11 +435,12 @@ This BC is a **Conformist** — it subscribes broadly and accepts upstream paylo
 | `CandidateRecommendationGeneratedIntegrationEvent` | BC-7 | `EmployerUserId`, `PostingId`, `JobSeekerUserIds` (`list<uuid>`), `At` | `RecruiterActivity` / `Normal` | Notify the employer ranked candidates are ready. |
 | `ProfileCompletenessChangedIntegrationEvent` | BC-3 | `JobSeekerProfileId`, `JobSeekerUserId`, `Score` (`int`), `At` | `ProfileView` / `Normal` (treated as a profile-nudge type) | Send a completeness nudge **only on milestone crossings** (50/75/100) — suppress otherwise to avoid spam. |
 | `SyncErrorDetectedIntegrationEvent` | BC-8 | `PartnerId`, `ErrorClass`, `PayloadRef`, `At` | `Announcement` / `High` | Page ops — deliver to the admin recipient group (email + SMS). |
+| `PerformanceAlertRaisedIntegrationEvent` | BC-10 | `AlertId`, `MetricKey`, `Severity`, `ObservedValue`, `Threshold`, `At` | `Announcement` / `High` | Deliver the configured operations alert and link to the incident. |
 | `ArticlePublishedIntegrationEvent` | BC-12 | `ArticleId`, `Title`, `Categories` (`list<string>`), `At` | `Announcement` / `Normal` | Build a news-digest item for users opted in to announcements. |
 
 **Idempotency** is mandatory — see [[00-Shared-Foundations]] §6.3 (inbox). Inbound events arrive via the module's integration-event subscription wired in the module composition entry point.
 
-**Note on the OTP event:** [[Event_Catalog]] lists BC-1 emitting `UserRegistered`/`PasswordReset` etc. but does **not** list a dedicated OTP-carrying event. This package introduces `OtpRequestedIntegrationEvent` as the explicit contract by which BC-1 hands a generated code to BC-9 for delivery — because the stories (`US-3.6.3-01 AC-01/02/04`) require this module to *send* a code it does not *own*. BC-1's package (`BC-01-IAM-and-UAM.md`) publishes it. This is the clean seam: BC-1 generates and validates, BC-9 delivers.
+**OTP contract:** `OtpRequestedIntegrationEvent` is part of the canonical [[Event_Catalog]]. BC-1 generates and validates the code; BC-9 decrypts the short-lived delivery payload and delivers it. The plaintext code and destination must never be written to the event bus, application logs, or notification body persistence.
 
 ### 9.2 Public APIs this module CALLS (port interfaces — define in `Application`, implement adapters in `Infrastructure`)
 
@@ -745,7 +752,7 @@ Follows the three-layer testing strategy, coverage target, and tooling roles in 
 ### 13.2 Unit tests — Application (handlers, ports replaced with test doubles)
 
 - `IngestIntegrationEventCommand`: `UserRegistered` creates a `RecipientPreferences` then a welcome notification; a duplicate `EventId` is a no-op (inbox dedupe); an unknown event type is logged and dropped without error; an event for a user whose preference disables that type produces **no** notification.
-- `IngestIntegrationEventCommand` for `OtpRequestedIntegrationEvent`: creates a `Transactional`/`High` SMS notification carrying the BC-1-supplied code; the module never generates a code itself.
+- `IngestIntegrationEventCommand` for `OtpRequestedIntegrationEvent`: decrypts only at send time and creates a `Transactional`/`High` delivery attempt without persisting plaintext; the module never generates a code itself.
 - `SendImmediateNotificationCommand`: clean email → `EmailChannel` called, `RecordSendAttempt`, `NotificationDispatched` queued to outbox; SMS outside 08:00–21:00 local → not sent, rescheduled; SMS over the frequency cap → queued not dropped; DNC-listed number → not sent, suppressed.
 - `RecordDeliveryStatusCommand`: a hard bounce marks the notification `Bounced` and, on the 3rd hard bounce for that address, calls `SuppressEmail`; a complaint forces `Complaint` + suppression + a `ConsentRecord`.
 - `DispatchDigestCommand`: an empty digest is discarded and **no email is sent** (`US-3.6.1-04 AC-04`); a non-empty digest renders via `DigestAssembler`, sends once, transitions every item.

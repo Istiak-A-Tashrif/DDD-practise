@@ -6,6 +6,11 @@ bc_name: Content Management
 bc_class: supporting
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Content Experience Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `ContentManagement`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `ContentManagement`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -800,7 +805,7 @@ End-to-end, to pattern-match every other command against:
    b. `PublicationSchedule.Create(publishAtUtc)` → `Result<PublicationSchedule>`; re-checks the future constraint; propagate failure.
    c. `article.Schedule(schedule)` — the aggregate enforces the publish gate (primary category present, ≥ 1 localization), transitions `Draft → Scheduled`, stores the schedule, and raises `ArticleScheduled`. If the gate fails it returns `E-ARTICLE-NO-CATEGORY` and nothing is persisted.
    d. `repository.Update(article)`; `unitOfWork.SaveChanges()`.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline writes `ArticleScheduledIntegrationEvent` into `outbox_messages` — same transaction. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, create the `ArticleScheduledIntegrationEvent` outbox row and persist it with the scheduled article in one transaction. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes the integration event; BC-9 Notification receives it and notes when the future publish will fire.
 6. **Later — the scheduler fires.** On its interval the hosted scheduled-publication worker dispatches `PublishDueArticlesCommand`. Its handler queries `ArticleRepository.GetDueForPublication(now())`, finds this article (`PublishAtUtc <= now`), calls `article.MarkPublishedBySchedule()` (`Scheduled → Published`, sets `PublishedOnUtc`, raises `ArticlePublished`), persists, and `ArticlePublishedIntegrationEvent` lands in the outbox. BC-3 refreshes the dashboard widget; BC-9 builds the news digest.
 7. **Response.** The original `schedule` handler returned `Result` success; the endpoint returned `200`.

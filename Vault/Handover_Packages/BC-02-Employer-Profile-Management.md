@@ -6,6 +6,11 @@ bc_name: Employer Profile Management
 bc_class: supporting
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Employer Experience Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `EmployerProfile`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `EmployerProfile`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -286,7 +291,7 @@ Two categories. **Internal domain events** (`DomainEvent`) are handled in-proces
 | `EmployerManualVerificationRequiredIntegrationEvent` | `RecordAutomaticVerificationFailed` or `ResubmitForVerification` | `EmployerProfileId`, `Reason` (`"auto-verification-failed"` or `"resubmitted"`), `At`, `OccurredOnUtc` | BC-9 (notify MoL), BC-10 |
 | `CandidateSavedToTalentPoolIntegrationEvent` | `Shortlist.AddCandidate` | `EmployerId` (the `UserId`), `JobSeekerId` (`CandidateUserId`), `PoolId` (`ShortlistId`), `At`, `OccurredOnUtc` | BC-3, BC-9, BC-10 |
 
-> The [[Event_Catalog]] lists six BC-2 events: `EmployerRegistered`, `EmployerProfileUpdated`, `EmployerVerificationRequested`, `EmployerVerified`, `EmployerVerificationFailed`, `CandidateSavedToTalentPool`. This package adds one **internal-to-the-verification-flow** integration event, `EmployerManualVerificationRequired`, so the `EmployerVerificationSaga` and BC-9 know auto-verification fell back to manual. If the instructor prefers strict catalog conformance, fold it into `EmployerProfileUpdated` with a `changedFields: ["verificationStatus"]` — documented as a deliberate, defensible extension.
+> `EmployerManualVerificationRequired` is a canonical [[Event_Catalog]] contract. It lets the `EmployerVerificationSaga`, BC-9, and BC-10 distinguish a manual-review handoff from a final verification failure.
 
 Consumers (for context only — you do not code them): BC-4 lets a verified employer publish and blocks an unverified or suspended one; BC-7 re-ranks candidates when employer config changes; BC-9 sends verification-result emails and notifies MoL; BC-10 consumes everything for the employer-activity dashboard; BC-3 notifies a job seeker they were saved to a talent pool.
 
@@ -620,7 +625,7 @@ End-to-end, to pattern-match every other command against. This mirrors the BC-3 
    c. On success, BC-1 returns `ProvisionedIdentity { UserId }`.
    d. `EmployerProfile.Register(userId, companyName, email, mobile, companyIdentifier)` — creates the profile in `PendingActivation`, `Level1Complete = true`, raises `EmployerRegistered` (integration).
    e. `repository.Add(profile)`; `unitOfWork.SaveChanges()`.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline writes `EmployerRegisteredIntegrationEvent` into the outbox — same transaction. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, map the collected domain event to `EmployerRegisteredIntegrationEvent`, then persist the profile and outbox row in one transaction. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes `EmployerRegistered`; BC-9 sends a welcome email, BC-10 records the registration, BC-4 notes the employer exists (but cannot publish until verified).
 6. **Activation (separate flow).** The employer submits the OTP to BC-1. BC-1 activates the account and publishes `UserAccountActivated`. This module's consumer finds the profile by `UserId` and calls `Activate()`, moving it to `PendingVerification`.
 7. **Response.** The handler returns `Result` success carrying the new `EmployerProfileId`; the endpoint returns `201`.
@@ -643,5 +648,5 @@ End-to-end, to pattern-match every other command against. This mirrors the BC-3 
 - **Verification is a saga, not a method.** Verification spans BC-2, BC-8 (government lookup), and BC-10 (audit) — three contexts, so it is a *saga candidate* (`EmployerVerificationSaga`) and lives in its own package. This module only emits the trigger and reacts to the outcome. Discuss: why is this orchestrated (a saga) rather than pure choreography? (Answer: it needs explicit failure handling — auto-fail must deterministically fall back to manual review.)
 - **Where does account-level approve/reject live?** BC-1's `US-3.1.4-01` also has "approve/reject pending employer." This package draws the line: BC-1 owns the *account* lifecycle (`PendingActivation → Active/Suspended`), BC-2 owns the *profile/verification* lifecycle (`PendingVerification → Verified/Rejected`). Two state machines, two BCs, linked by events. Students often want to merge them — discuss the cost.
 - **Dashboard as a read model.** The dashboard reads from `dashboard_*` projection tables fed purely by integration events from BC-4/BC-5/BC-7. This module never queries those BCs synchronously. This is CQRS in microcosm — and a good place to ask: what is the staleness budget, and what happens if an event is lost? (Answer: the inbox + outbox patterns plus idempotent projections bound the risk.)
-- **`EmployerManualVerificationRequired` — a catalog extension.** The [[Event_Catalog]] lists six BC-2 events; this package adds a seventh internal-to-the-verification-flow event so the saga and BC-9 know auto-verification fell back to manual. It is flagged in §8.1 as a deliberate, defensible extension — a good example of when a handover package legitimately refines the strategic artifacts, and when it should instead go back and update them.
+- **`EmployerManualVerificationRequired` is canonical.** It is now defined in [[Event_Catalog]] and used by the saga, BC-9, and BC-10. Any future change must follow the event-versioning rules in [[00-Shared-Foundations]] §6.6.
 - **Shortlist as its own aggregate.** A shortlist has an unbounded membership list and its own create/rename/delete lifecycle; folding it into `EmployerProfile` would bloat that aggregate and widen its consistency boundary. Contrast with `CompanyImage`, which *is* a child entity (bounded at 5, no independent lifecycle). Good discussion: what is the test for "deserves its own aggregate"?

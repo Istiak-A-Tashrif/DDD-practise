@@ -6,6 +6,11 @@ bc_name: IAM and UAM
 bc_class: generic
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Identity Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -25,7 +30,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `IdentityAccess`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `IdentityAccess`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -65,8 +70,8 @@ Do not build any of the following into this module. They belong to other BCs and
 - **The job-seeker candidate profile** (name-as-candidate, education, experience, skills, resume) → BC-3 JobSeeker Profile. This module holds only the *credential* and *account*, not the profile. It returns the new `UserId`; BC-3 builds the profile around it.
 - **The employer company profile** (company name, logo, documents, verification badge) → BC-2 Employer Profile Management. This module provisions the credential; BC-2 owns the company.
 - **Government-registry verification of identity or employer** → BC-8 External Job Synchronization. This module only *reacts* to `IdentityVerifiedByGovernment` / `IdentityVerificationFailed` and sets a flag on the user record. It does not call any government API.
-- **Sending the actual email / SMS** → BC-9 Notification. This module emits events (`UserRegistered`, `PasswordReset`, etc.) and, for OTP/activation-critical messages, calls a thin `OtpDeliveryPort` adapter; it does not own templates, channels, or delivery tracking.
-- **OTP delivery channel internals** (SMS gateway, email transport) → external, reached via `OtpDeliveryPort`.
+- **Sending the actual email / SMS** → BC-9 Notification. This module publishes `OtpRequestedIntegrationEvent` for OTP delivery and other lifecycle events (`UserRegistered`, `PasswordReset`, etc.); it does not own templates, channels, compliance rules, or delivery tracking.
+- **OTP delivery channel internals** (SMS gateway, email transport) → BC-9 and its external channel adapters.
 - **Job postings, applications, search, recommendations, reporting** → respective BCs. This module knows nothing about the job-board domain.
 - **Per-BC authorization policy** — this module issues role/permission claims in the access token and validates tokens; each consuming BC decides which of *its* routes need which permission. This module does not own those route-to-permission maps.
 - **Platform-wide access/activity logging** — `US-3.1.5-04` calls for per-request access logs (90-day retention) and `US-3.1.5-04`/`US-3.1.4-01` for sensitive-operation audit. This module logs *its own* admin actions (the `admin_action_log`). Cross-cutting per-request access logging and platform activity reporting → BC-10 Reporting (it consumes the events).
@@ -257,7 +262,7 @@ All mutating behavior lives on the aggregate roots. Handlers never set propertie
 
 | Method | Rules | Domain event raised |
 |---|---|---|
-| `static Issue(userAccountId, purpose, codeHash, ttl, maxAttempts)` | creates challenge `Issued`, `ExpiresOnUtc = now + ttl` (default 5 min); `maxAttempts` = 5 for `Activation`, 3 otherwise | `OtpIssued` *(internal — handler then calls `OtpDeliveryPort`)* |
+| `static Issue(userAccountId, purpose, codeHash, ttl, maxAttempts)` | creates challenge `Issued`, `ExpiresOnUtc = now + ttl` (default 5 min); `maxAttempts` = 5 for `Activation`, 3 otherwise | `OtpIssued` *(internal — mapped transactionally to `OtpRequestedIntegrationEvent`)* |
 | `Verify(submittedCodeHash, nowUtc)` | if `nowUtc > ExpiresOnUtc` → `Expired`, fail with `E-OTP-EXPIRED`. If hash mismatches → increment `AttemptCount`; at `MaxAttempts` → `Locked`, fail with `E-OTP-LOCKED`. If match → `Verified`. Only from `Issued`. | `OtpVerified` *(internal)* |
 | `MarkExpired()` | the OTP-expiry sweep job moves stale `Issued` challenges to `Expired` | — |
 
@@ -330,15 +335,17 @@ Two categories. **Internal domain events** (`DomainEvent`) are handled in-proces
 | `UserAccountReinstatedIntegrationEvent` | `Reinstate` or `ReactivateAfterDeactivation` succeeds | `UserId`, `By` (admin `UserId`, nullable for self), `At`, `OccurredOnUtc` | BC-2, BC-3, BC-9, BC-10 |
 | `AccountDeactivatedIntegrationEvent` | `Deactivate` succeeds | `UserId`, `DeactivatedAt`, `OccurredOnUtc` | BC-2, BC-3, BC-4, BC-5, BC-7, BC-9, BC-10 |
 | `UserLoggedInIntegrationEvent` | `RecordSuccessfulLogin` | `UserId`, `SessionId`, `Channel` (`string`), `At`, `OccurredOnUtc` | BC-10 |
+| `UserLoggedOutIntegrationEvent` | Explicit logout, logout-everywhere, revocation, or finalized session expiry | `UserId`, `SessionId`, `Reason`, `At`, `OccurredOnUtc` | BC-10 |
 | `UserLoginFailedIntegrationEvent` | `RecordFailedLogin` | `Identifier` (email or mobile, **not** a `UserId` — login may fail before identification), `Reason`, `At`, `OccurredOnUtc` | BC-10 |
 | `PasswordResetIntegrationEvent` | `CompletePasswordReset` or `ChangePassword` succeeds | `UserId`, `At`, `OccurredOnUtc` | BC-9, BC-10 |
 | `RoleAssignedIntegrationEvent` | `AssignRole` succeeds | `UserId`, `Role` (`string`), `By` (admin `UserId`), `At`, `OccurredOnUtc` | BC-10 |
+| `OtpRequestedIntegrationEvent` | An activation, reset, or SMS-MFA challenge is issued | `UserId`, `OtpChallengeId`, `Purpose`, `EncryptedDeliveryPayload`, `KeyId`, `ExpiresOnUtc`, `OccurredOnUtc` | BC-9 |
 
 Consumers (for context only — you do not code them): BC-2/BC-3 create their profile shells from `UserRegistered` (for the reactor path) and react to `UserAccountActivated`/`Suspended`/`Reinstated`/`AccountDeactivated` for lifecycle sync; BC-4 auto-closes postings on employer `AccountDeactivated`/`UserAccountSuspended`; BC-5 withdraws open applications; BC-9 sends welcome/activation/reset SMS/email; BC-10 consumes everything for audit and the user-activity dashboard.
 
 ### 8.2 Internal domain events (NOT published outside the module)
 
-`MfaEnabled`, `MfaDisabled`, `BackupCodeRedeemed`, `SessionRevoked`, `AccountUnlocked`, `IdentityVerificationApplied`, `OtpIssued`, `OtpVerified`. Use these for in-module reactions (e.g. `OtpIssued` → the handler calls `OtpDeliveryPort`; `SessionRevoked` → ensure the refresh token hash is dropped). They never reach the outbox.
+`MfaEnabled`, `MfaDisabled`, `BackupCodeRedeemed`, `SessionRevoked`, `AccountUnlocked`, `IdentityVerificationApplied`, `OtpIssued`, `OtpVerified`. Use these for in-module reactions: `OtpIssued` maps to `OtpRequestedIntegrationEvent`; `SessionRevoked` drops the refresh-token hash and maps to one `UserLoggedOutIntegrationEvent` with a reason. They never themselves reach the outbox.
 
 ---
 
@@ -370,9 +377,10 @@ Port: JwtSigner                 (access-token signing / refresh-token minting; R
   IssueRefreshToken()                    -> { RefreshToken: string, RefreshTokenHash: string }
   ValidateSignature(token: string)       -> bool                         // signature + expiry only
 
-Port: OtpDeliveryPort           (SMS / email transport for activation, MFA, and reset codes)
-  Send(destination: string, plaintextCode: string, purpose: OtpPurpose) -> Result
-  // channel implied by purpose — SMS for mobile-OTP and password-reset, email/SMS for activation
+Port: OtpDeliveryPayloadProtector
+  EncryptForNotification(destination: OtpDestination, plaintextCode: string, purpose: OtpPurpose)
+    -> { EncryptedDeliveryPayload: string, KeyId: string }
+  // Infrastructure uses BC-9's configured public key. Plaintext codes never enter logs or the event bus.
 
 Port: TotpProvider              (TOTP secret generation / verification for authenticator-app MFA; RFC 6238)
   Enroll(accountLabel: string)                       -> { SecretRef: string, ProvisioningUri: string }
@@ -383,7 +391,7 @@ Port: RateLimiterPort           (distributed rate-limiter — registration, logi
   // returns false when the caller has exceeded the window; key e.g. "register:{ip}", "login:{ip}", "reset:{identifier}"
 ```
 
-For the exercise, `Infrastructure` may provide **stub adapters** for `BreachCheckPort` (a small in-memory blocklist), `OtpDeliveryPort` (logs the code), `RateLimiterPort` (in-memory counter), and `TotpProvider`. `PasswordHasher` and `JwtSigner` should be **real** (a proper `argon2id` library and `RS256` signing with a dev key) since they are the security core. Keep the port shapes exactly as above so production adapters drop in later.
+For the exercise, `Infrastructure` may provide **stub adapters** for `BreachCheckPort` (a small in-memory blocklist), `RateLimiterPort` (in-memory counter), and `TotpProvider`. `PasswordHasher`, `JwtSigner`, and `OtpDeliveryPayloadProtector` should be **real** (proper `argon2id`, `RS256`, and authenticated public-key encryption with a dev keypair) since they protect security-sensitive material. Never log an OTP code. Keep the port shapes exactly as above so production adapters drop in later.
 
 ### 9.3 Public API this module EXPOSES (in the `Contracts` surface)
 
@@ -426,7 +434,7 @@ Every use case is a **command** or a **query** with exactly one handler. Command
 
 | Command | Story | Handler responsibilities |
 |---|---|---|
-| `ProvisionCredentialCommand` | US-3.1.1-01 / US-3.1.2-01 (callers) | The implementation behind `IdentityProvisioningApi`. Rate-limit check (`RateLimiterPort`) → uniqueness pre-check (`GetByEmail`/`GetByMobile`) → `PasswordPolicyService.Validate` → `BreachCheckPort.IsBreached` → `PasswordHasher.Hash` → `UserAccount.Provision(...)` → `OtpChallenge.Issue(Activation)` → persist → handler reacts to `OtpIssued` by calling `OtpDeliveryPort`. Returns `Result<ProvisionedIdentity>`. |
+| `ProvisionCredentialCommand` | US-3.1.1-01 / US-3.1.2-01 (callers) | The implementation behind `IdentityProvisioningApi`. Rate-limit check (`RateLimiterPort`) → uniqueness pre-check (`GetByEmail`/`GetByMobile`) → `PasswordPolicyService.Validate` → `BreachCheckPort.IsBreached` → `PasswordHasher.Hash` → `UserAccount.Provision(...)` → `OtpChallenge.Issue(Activation)` → encrypt the delivery payload → persist account, challenge, and `OtpRequestedIntegrationEvent` outbox row atomically. Returns `Result<ProvisionedIdentity>`. |
 | `ActivateAccountCommand` | US-3.1.1-02 | Load `OtpChallenge` (purpose `Activation`) + `UserAccount` → `challenge.Verify(...)` → on success `account.Activate()` → persist. On OTP failure, `account.RecordOtpFailure()`. |
 | `ResendActivationOtpCommand` | US-3.1.1-02 | Load account; if `PendingActivation`, expire prior challenge, `OtpChallenge.Issue` again, send. Rate-limited. |
 | `LoginWithCredentialsCommand` | US-3.1.5-01 | Rate-limit per IP (`login:{ip}`, 10/min → 5-min throttle, `E-LOGIN-RATE-LIMITED`) → `GetByEmailOrMobile` (identifier auto-detected) → if missing or wrong hash (`PasswordHasher.Verify`, constant-time) → `account?.RecordFailedLogin(...)`, return generic `E-LOGIN-INVALID-CREDENTIALS` (no user enumeration) → reject by status with the matching code (`E-LOGIN-ACCOUNT-NOT-ACTIVATED` / `E-LOGIN-ACCOUNT-DEACTIVATED` / `E-LOGIN-ACCOUNT-BANNED`) or `LockState.IsLocked` (`E-LOGIN-ACCOUNT-LOCKED`) → if MFA enabled, return an MFA challenge handle instead of tokens → else `TokenClaimsBuilder` + `JwtSigner` → `account.RecordSuccessfulLogin(...)` (extended TTL when "remember me" set) → persist → return access + refresh token (+ session cookie at the API layer). |
@@ -435,10 +443,10 @@ Every use case is a **command** or a **query** with exactly one handler. Command
 | `ConfirmMfaEnrollmentCommand` | US-3.1.5-02 | Verify the test code → generate 8–10 backup codes (hash them) → `account.EnableMfa(method, secretRef, backupCodeHashes)` → persist; return the plaintext backup codes once for the user to store. |
 | `DisableMfaCommand` | US-3.1.5-02 | Requires re-auth → `account.DisableMfa()` → persist. |
 | `RefreshAccessTokenCommand` | US-3.4.3-04 AC-04 / US-3.1.5-04 AC-11 | Look up the `Session` by refresh-token hash → reject if revoked/expired/not found (`E-TOKEN-INVALID`) → rotate: issue a new refresh token, update the session, sign a new access token → persist. |
-| `RevokeTokenCommand` | US-3.4.3-04 AC-06 | Add the token identifier / refresh token to the revocation list; `account.RevokeSession(sessionId)`. |
-| `LogoutCommand` | US-3.1.5-04 AC-06 | `account.RevokeSession(currentSessionId)` → persist (API layer clears the session cookie). |
-| `LogoutAllSessionsCommand` | US-3.1.5-04 | `account.RevokeAllSessions()` → persist. |
-| `RequestPasswordResetCommand` | US-3.1.5-03 AC-01/09 | Rate-limit (`reset:{identifier}`, 3/hour, `E-RESET-RATE-LIMITED`) → `GetByEmailOrMobile` → if found, `OtpChallenge.Issue(PasswordReset)` and send the SMS OTP via `OtpDeliveryPort` → persist. Always returns success (no user enumeration). |
+| `RevokeTokenCommand` | US-3.4.3-04 AC-06 | Add the token identifier / refresh token to the revocation list; `account.RevokeSession(sessionId)`; persist the account and `UserLoggedOutIntegrationEvent { Reason: "revoked" }` outbox row atomically. |
+| `LogoutCommand` | US-3.1.5-04 AC-06 | `account.RevokeSession(currentSessionId)`; persist the account and `UserLoggedOutIntegrationEvent { Reason: "explicit" }` outbox row atomically (API layer clears the session cookie). |
+| `LogoutAllSessionsCommand` | US-3.1.5-04 | `account.RevokeAllSessions()`; emit one `UserLoggedOutIntegrationEvent` per newly revoked session with `Reason: "logout-all"` in the same transaction. |
+| `RequestPasswordResetCommand` | US-3.1.5-03 AC-01/09 | Rate-limit (`reset:{identifier}`, 3/hour, `E-RESET-RATE-LIMITED`) → `GetByEmailOrMobile` → if found, `OtpChallenge.Issue(PasswordReset)`, encrypt the delivery payload, and persist challenge + `OtpRequestedIntegrationEvent` outbox row atomically. Always returns success (no user enumeration). |
 | `VerifyPasswordResetOtpCommand` | US-3.1.5-03 AC-02/03/04 | Load the `PasswordReset` `OtpChallenge` → `challenge.Verify(...)` (`E-OTP-EXPIRED` past 5 min; `Locked` after 3 wrong attempts → 15-min lock) → on success issue a short-lived reset token (`account.IssuePasswordResetToken`). |
 | `CompletePasswordResetCommand` | US-3.1.5-03 AC-05/06/07/08 | Validate the reset token → `PasswordPolicyService` + `BreachCheckPort` + no-reuse check on the new password (`E-RESET-INVALID-PASSWORD` / `E-RESET-PASSWORD-BREACHED`) → `PasswordHasher.Hash` → `account.CompletePasswordReset(tokenHash, newHash)` (revokes all sessions) → persist. |
 | `ChangePasswordCommand` | US-3.1.5-03 | Authenticated; verify current password → policy + breach + no-reuse check → `account.ChangePassword(newHash)` → persist. |
@@ -701,7 +709,7 @@ End-to-end, to pattern-match every other command against. This is the path BC-3 
    f. `UserAccount.Provision(email, mobile, passwordHash, role)` — creates the account in `PendingActivation`, resolves permissions via `PermissionResolver`, raises `UserRegistered` (integration).
    g. `OtpChallenge.Issue(account.Id, OtpPurpose.Activation, codeHash, 5min, maxAttempts: 5)` — raises the internal `OtpIssued`.
    h. `repository.Add(account)`; `otpRepository.Add(challenge)`; `unitOfWork.SaveChanges()`.
-5. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline dispatches internal domain events in-process (`OtpIssued` → a handler calls `OtpDeliveryPort.Send` with the plaintext code) and writes `UserRegisteredIntegrationEvent` into the outbox — same transaction. ([[00-Shared-Foundations]] §6.1–6.2.)
+5. **Transactional event / outbox step.** Before commit, map the collected domain events to `UserRegisteredIntegrationEvent` and `OtpRequestedIntegrationEvent` outbox rows, then persist the account, OTP challenge, and both outbox rows in one transaction. BC-9 delivers the OTP after the relay publishes the event. ([[00-Shared-Foundations]] §6.1–6.3.)
 6. **Relay.** The background outbox relay publishes `UserRegistered`; BC-9 sends the welcome message, BC-10 records the registration.
 7. **Response.** The handler returns `Result<ProvisionedIdentity>` carrying the new `UserId`. BC-3's handler receives it synchronously and builds its `JobSeekerProfile` aggregate around that `UserId` in the same logical flow.
 

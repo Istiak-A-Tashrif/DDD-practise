@@ -6,6 +6,11 @@ bc_name: Reporting
 bc_class: core
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Data and Reporting Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `Reporting`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `Reporting`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -449,7 +454,7 @@ Reporting is the most *downstream* BC on the platform — it **emits very few ev
 | `ScheduledReportRunIntegrationEvent` | a scheduled `ReportRun` completes (cron-triggered) | `ReportScheduleId`, `ReportRunId`, `DistributionList` (`list<string>`), `ArtifactRefs` (`list of {format, storageKey}`), `OccurredOnUtc` | BC-9 Notification — deliver the artifact to the distribution list |
 | `ActivityRetentionAppliedIntegrationEvent` | a `RetentionRun` is recorded (`RetentionApplied` domain event relayed) | `RetentionPolicyId`, `Scope` (`string`), `RecordsPurged` (`int`), `ActionTaken` (`string`), `OccurredOnUtc` | BC-9 Notification (admin notice); also self-consumed as an internal audit signal |
 
-> **Performance-alert delivery.** When an `AlertRule` fires, the `AlertIncidentRaised` / `AlertIncidentEscalated` internal domain events are relayed to an outbox integration event so **BC-9** delivers the email/in-app alert. The [[Event_Catalog]] does not enumerate a dedicated alert event for BC-10 — treat this as a defensible local addition: emit `PerformanceAlertRaisedIntegrationEvent { AlertRuleId, IncidentId, MetricKey, Severity, ObservedValue, Channels, OccurredOnUtc }` from the `Contracts` surface, consumed by BC-9. Flag it in teaching notes (§Appendix) as a catalog gap.
+> **Performance-alert delivery.** When an `AlertRule` fires, the `AlertIncidentRaised` / `AlertIncidentEscalated` internal domain events map to the canonical `PerformanceAlertRaisedIntegrationEvent { AlertRuleId, IncidentId, MetricKey, Severity, ObservedValue, Channels, OccurredOnUtc }`, consumed by BC-9.
 
 ### 8.2 Internal domain events (NOT published outside the module)
 
@@ -481,7 +486,7 @@ Reporting is a **Conformist consumer of essentially the entire event catalog**. 
 | `PasswordResetIntegrationEvent` | `userId`, `at` | `ActivityRecord` (`PasswordReset`). |
 | `RoleAssignedIntegrationEvent` | `userId`, `role`, `by`, `at` | `ActivityRecord` (`RoleAssigned`). |
 
-> **Session-end / logout note:** the [[Event_Catalog]] has no `UserLoggedOut` event. `SessionSnapshot.IsCurrentlyActive` and `LastSessionDurationSeconds` are therefore best-effort: treat a session as ended on `AccountDeactivated`/`Suspended`, or after a configurable idle timeout the `SessionSnapshot` projector applies (default 30 min since `LastLoginOnUtc`). Flag in teaching notes as a catalog gap (§Appendix).
+> **Session-end / logout contract:** project `UserLoggedOutIntegrationEvent` for explicit logout, revocation, logout-all, and finalized expiry. The configurable idle-timeout heuristic remains a fallback only for sessions created before the event contract or where expiry finalization is delayed.
 
 #### From BC-2 · Employer Profile Management
 
@@ -595,7 +600,7 @@ Reporting is a **Conformist consumer of essentially the entire event catalog**. 
 
 | Event | Payload you receive | Your reaction |
 |---|---|---|
-| `SystemMetricSampledIntegrationEvent` | `metricKey`, `value`, `unit`, `sampledAt` | upsert `SystemMetricBucket` for the 1-minute bucket of `sampledAt` — update `Count`, `Avg`, `Min`/`Max`, and percentile estimates. **Not in [[Event_Catalog]]** — it is a host/APM telemetry feed, not a domain BC event. Treated as an external feed wired into the same inbox. The `US-3.5.3` system-performance dashboards are projected from this. Flag as a catalog gap (§Appendix). |
+| `SystemMetricSampledIntegrationEvent` | `metricKey`, `value`, `unit`, `sampledAt` | upsert `SystemMetricBucket` for the 1-minute bucket of `sampledAt` — update `Count`, `Avg`, `Min`/`Max`, and percentile estimates. It is the canonical host/APM telemetry input in [[Event_Catalog]], not a BC-owned domain event, and uses the same envelope and inbox. |
 
 **Idempotency** is mandatory — see [[00-Shared-Foundations]] §6.3 (inbox). Two layers: (1) the inbox table dedupes on `EventId` so a re-delivered event is a no-op; (2) for additive rollups, the dedupe in layer (1) is what makes the increment safe — never write an additive rollup update without the inbox guard in the *same transaction*. `ActivityRecord` inserts additionally carry `SourceEventId` with a unique index as a belt-and-braces guard (§11).
 
@@ -1195,10 +1200,7 @@ This is the **defining slice of the BC** — an inbound integration event becomi
 - **Read model vs. aggregate — the cleanest example on the platform.** Most of this BC's tables are **projection rows with no behavior and no invariants** (`ActivityRecord`, the rollups, `SystemMetricBucket`). Only five things are genuine aggregates (`ReportDefinition`, `ReportRun`, `ReportSchedule`, `RetentionPolicy`, `AlertRule`). This is a great teaching contrast: not every table is an aggregate; a read model is a first-class architectural element, not a "lesser" entity.
 - **Conform at the edge, own your model inside.** The `ActivityClassifier` + per-event projectors are where eleven foreign vocabularies get translated into Reporting's own `ActivityType` / rollup schema. This is the Conformist pattern done responsibly — and the answer to [[Context_Map]] insight #5's warning about Reporting becoming a coupling bottleneck. Discuss: what breaks if you skip the classifier and let projectors read upstream payloads directly?
 - **Idempotency is not optional here.** This BC consumes ~50 event types, any of which can be re-delivered. The two-layer guard (inbox dedupe + additive-idempotent upserts, both in one transaction) is mandatory. A good exercise: walk through what double-counting looks like if you forget the inbox row, and why the `UNIQUE (source_event_id, activity_type)` index on `activity_records` is a belt-and-braces second line.
-- **Catalog gaps flagged (propose to add to [[Event_Catalog]]):**
-  1. **No `UserLoggedOut` / session-end event** — `SessionSnapshot.IsCurrentlyActive` and session duration are best-effort (idle timeout heuristic). A real session-end event would make the activity dashboard exact.
-  2. **No `SystemMetricSampled` event** — system-performance dashboards (`US-3.5.3`) need an infrastructure/APM telemetry feed; it is not a business-BC domain event. This package treats it as an external feed into the same inbox. Discuss whether a "Telemetry" concern deserves its own context (it was considered and rejected during BC selection — see [[Event_Catalog]] open question #3).
-  3. **No dedicated performance-alert event for BC-10** — this package adds `PerformanceAlertRaisedIntegrationEvent` so BC-9 can deliver alerts; it should be added to the catalog.
+- **Catalog gaps resolved.** [[Event_Catalog]] now defines `UserLoggedOut`, the host-owned `SystemMetricSampled` telemetry input, and BC-10's `PerformanceAlertRaised`. Treat these as canonical versioned contracts rather than local extensions.
 - **Where does "matching accuracy" really live?** Reporting computes accuracy/precision/recall from BC-7's emitted events plus BC-5's application/offer events. But BC-7 also has its *own* internal model-quality metrics. Two sources of "how good is matching?" Discuss: is the LMIS-facing metric (derived from outcomes) the same thing as the ML-facing metric (derived from training)? Should they ever be reconciled, and whose number is "the truth"?
 - **Async report generation as an aggregate lifecycle.** `ReportRun` is a separate aggregate precisely because report generation is long-running and can fail independently — same reasoning the exemplar (BC-3) used to split `Resume` from `JobSeekerProfile`. Good reinforcement of "when does a multi-step, independently-failing process deserve its own aggregate?"
 - **Retention vs. analytics — the data that survives a purge.** `US-3.5.1-04` retention purges *raw* `ActivityRecord`s, but explicitly **not** anonymised/aggregated rollups. So the LMIS analytics (built from rollups) outlive the activity logs they were derived from. Discuss the privacy/compliance reasoning: aggregate ≠ personal data, and why the projection-then-purge order matters.

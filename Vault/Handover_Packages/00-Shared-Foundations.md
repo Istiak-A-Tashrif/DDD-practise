@@ -2,6 +2,11 @@
 title: "Shared Foundations — Handover Packages"
 type: shared-foundations
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Platform Architecture
+reviewer: Tech Lead
 applies_to: "All bounded-context handover packages (BC-1 … BC-12)"
 related:
   - "[[BC_Mapping]]"
@@ -15,7 +20,7 @@ tags:
 
 # Shared Foundations — Handover Packages
 
-Every bounded-context handover package in this folder (`BC-NN-*.md`) is **language-, framework-, and database-neutral**. This file holds everything that is **identical across all 12 packages**, so it lives in exactly one place:
+Every bounded-context package expresses its **domain specification** in language-, framework-, and database-neutral notation, while §1 declares the approved implementation stack. This file holds everything identical across all 12 packages:
 
 1. the **Target Stack** declaration — the one block the implementer fills in
 2. the neutral **notation** used in every package
@@ -29,25 +34,22 @@ Every bounded-context handover package in this folder (`BC-NN-*.md`) is **langua
 
 ---
 
-## 1. Target Stack — *declared by the implementer*
+## 1. Target Stack — approved baseline
 
-> This is the one block the instructor/implementer fills in. It applies to **all 12 modules** — they form a single modular monolith and share one stack. Fill it in once here; every package inherits it.
+This approved baseline applies to **all 12 modules**. Exact package versions are locked in the workspace lockfile and deployment image; upgrades require the compatibility suite to pass.
 
-```
-TARGET STACK
-  Language:              ____________  TypeScript
-  Application framework: ____________  NestJS
-  Persistence / ORM:     ____________  Prisma
-  Database:              ____________  PostgreSQL
-  In-process mediator:   ____________  NestJS CQRS
-  Validation library:    ____________  class-validator
-  Unit test stack:       ____________  Jest + built-in expect assertions + Jest mocks
-  Integration testing:   a real instance of the chosen database, run in a container
-```
+| Role | Approved technology | Version policy |
+|---|---|---|
+| Language/runtime | TypeScript on Node.js | Current active Node.js LTS; exact version pinned |
+| Application framework | NestJS | Exact major and minor pinned |
+| Persistence / ORM | Prisma | Exact major and minor pinned; migrations committed |
+| Database | PostgreSQL | Supported production major pinned; integration tests use the same major |
+| In-process mediator | `@nestjs/cqrs` | Kept compatible with the pinned NestJS version |
+| Validation | `class-validator` | Exact version pinned |
+| Unit tests | Jest, built-in `expect`, Jest mocks | Exact version pinned |
+| Integration tests | Real PostgreSQL in a container | Same PostgreSQL major as production |
 
-If this block is still blank when you receive a package, **ask the implementer to fill it in before writing any code** — do not assume a stack.
-
-Everything below is written against the **roles** above ("the chosen ORM", "the in-process mediator", "the validation library"), never against a specific product. Translate each role into its idiomatic equivalent in the chosen stack.
+The handover notation remains technology-neutral, but the implementation must translate it into the approved stack above.
 
 ---
 
@@ -126,7 +128,7 @@ ValueObject
   - immutable; equality is structural (by component values)
 
 DomainEvent          // an in-process fact raised by an aggregate; handled within the module
-IntegrationEvent     // a cross-module fact: { EventId: uuid, OccurredOnUtc: datetime }
+IntegrationEvent     // a cross-module fact; uses the envelope in §6.6
 
 Result               // an expected success-or-failure: { IsSuccess: bool, Error: Error }
 Result<T>            // { IsSuccess: bool, Value: T, Error: Error }
@@ -149,15 +151,28 @@ These apply to **every** module. Packages do not repeat them.
 
 ### 6.1 Domain-event dispatch
 
-After a unit of work is saved, a mediator pipeline step (or equivalent middleware) collects the `DomainEvents` from all changed aggregates and dispatches them in-process, then calls `clearDomainEvents()`.
+For a command, the application service performs exactly one database transaction:
+
+1. Load and mutate aggregates; collect their domain events.
+2. Dispatch **transactional domain-event handlers** before commit. These handlers may mutate aggregates, append audit rows, and map domain events to integration-event outbox rows. They must not perform network calls or other irreversible external side effects.
+3. Persist all aggregate changes, audit rows, inbox rows (for an inbound event), and outbox rows atomically.
+4. Commit.
+5. Clear the aggregates' domain events.
+6. Run explicitly designated **post-commit handlers**. These may enqueue local work, invalidate a cache, or invoke an external port. They must be retry-safe and must never be required for database consistency.
+
+With Prisma, wrap steps 1–3 in one interactive `$transaction`. Do not call `SaveChanges` and then attempt to add an outbox row to the already-committed transaction. If a transactional domain handler raises additional domain events, drain the queue to completion before persisting, with a cycle/depth guard.
 
 ### 6.2 Integration events — the outbox
 
 Integration events (cross-module facts) are **never** published directly. They are written to the module's `outbox_messages` table **in the same transaction** as the aggregate change. A background relay reads unprocessed rows, publishes them, and stamps `processed_on_utc`. This guarantees an integration event is emitted if and only if the state change committed.
 
+The relay publishes in aggregate order where `AggregateId` and `AggregateVersion` are present. Ordering across unrelated aggregates is not guaranteed. Delivery is at least once; consumers must use the inbox.
+
 ### 6.3 Consuming integration events — the inbox
 
 Every inbound integration-event handler must be **idempotent**. Before processing, check the `inbox_messages` table for the event's `EventId`; if present, skip. Otherwise process and record the `EventId`. (Or make the operation naturally idempotent — but the inbox is the default.)
+
+The inbox check, local state mutation, any resulting outbox rows, and insertion of the inbox row must share one database transaction.
 
 ### 6.4 Persistence rules
 
@@ -175,12 +190,57 @@ Every module's schema includes these two tables (packages reference them here ra
 
 ```
 TABLE outbox_messages
-  id uuid PK, type string NOT NULL, content json NOT NULL,
-  occurred_on_utc datetime NOT NULL, processed_on_utc datetime NULL, error string NULL
+  id uuid PK, event_name string NOT NULL, event_version int NOT NULL,
+  aggregate_id uuid NULL, aggregate_version int NULL, content json NOT NULL,
+  occurred_on_utc datetime NOT NULL, correlation_id uuid NOT NULL,
+  causation_id uuid NULL, trace_id string NULL,
+  processed_on_utc datetime NULL, attempt_count int NOT NULL DEFAULT 0,
+  next_attempt_on_utc datetime NULL, error string NULL, dead_lettered_on_utc datetime NULL
 
 TABLE inbox_messages
-  event_id uuid PK, processed_on_utc datetime NOT NULL
+  event_id uuid PK, event_name string NOT NULL, event_version int NOT NULL,
+  processed_on_utc datetime NOT NULL
 ```
+
+### 6.6 Integration-event contract governance
+
+Every published event uses this immutable envelope:
+
+```
+IntegrationEventEnvelope<TPayload> {
+  EventId: uuid,
+  EventName: string,
+  EventVersion: int,
+  OccurredOnUtc: datetime,
+  Producer: string,
+  CorrelationId: uuid,
+  CausationId: uuid?,
+  TraceId: string?,
+  Payload: TPayload
+}
+```
+
+- Event names are stable facts in past tense. A compatible additive payload change keeps the current `EventVersion`; a rename, removal, type change, or semantic change requires a new version and a migration window.
+- Producers support the current and immediately previous major event version during migration. Consumers ignore unknown additive fields and reject unsupported major versions to a dead-letter queue with an alert.
+- Every payload field is classified `Public`, `Internal`, `Confidential`, or `Restricted`. Do not place secrets, plaintext passwords, authentication tokens, raw government identifiers, resume files, or unnecessary PII on the bus.
+- Logs contain event metadata, never unrestricted payload dumps. `Confidential` fields are redacted; `Restricted` fields are prohibited unless the approved event contract explicitly requires them.
+- Relay retry uses exponential backoff with jitter and a configured maximum attempt count. Exhausted messages are dead-lettered, alerted, and replayable by an operator.
+
+### 6.7 HTTP API conventions
+
+- Error responses use `{ code, message, fieldErrors?, correlationId }`; domain error codes remain stable.
+- Collection endpoints use cursor pagination by default: `{ items, nextCursor }`. Offset pagination is allowed only for bounded administrative lists.
+- UTC instants use RFC 3339 strings with `Z`; calendar dates use `YYYY-MM-DD`.
+- Decimal and money values cross JSON boundaries as strings plus an explicit currency code; never as binary floating-point values.
+- IDs are UUID strings. Enums use the published string value.
+- Mutating endpoints accept `Idempotency-Key` where retrying could duplicate work.
+- Authentication is bearer-token based; authorization is enforced at the API boundary and again in the use case for resource-scoped rules.
+
+### 6.8 Delivery governance and decision log
+
+Every handover package carries `document_version`, `status`, `owner`, `reviewer`, and `last_reviewed` metadata. Allowed status values are `draft`, `in-review`, `approved-for-implementation`, `implemented`, and `superseded`.
+
+Unresolved choices live in `Decision_Register.md`, not only in teaching appendices. A decision marked `blocking` must be resolved before the affected module begins. Architecture-contract changes update the Event Catalog, Saga Catalog, and all affected packages in the same change.
 
 ---
 

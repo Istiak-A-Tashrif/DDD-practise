@@ -6,6 +6,11 @@ bc_name: Job Postings
 bc_class: supporting
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Marketplace Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -24,7 +29,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `JobPostings`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `JobPostings`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -138,7 +143,7 @@ This BC has **two aggregates**: `JobPosting` (the root of the BC) and `PostingAu
 | `RequiredSkills` | `list<RequiredSkill>` | VO collection |
 | `RequiredLanguages` | `list<LanguageRequirement>` | VO collection |
 | `SalaryRange` | `SalaryRange?` | VO, optional |
-| `Deadline` | `ApplicationDeadline` | VO — date + `AutoCloseEnabled` |
+| `Deadline` | `ApplicationDeadline` | VO — closing date; expiry is always automatic |
 | `JobLink` | `JobPostingLink?` | VO, optional external URL |
 | `Visibility` | `PostingVisibility` | VO — level + optional `TargetingCriteria` |
 | `SchemaOrg` | `SchemaOrgJobPosting?` | VO — the standardised representation, populated on publish |
@@ -189,7 +194,7 @@ Each is immutable, validated in a factory (`Create(...) -> Result<T>`), with str
 | `CanonicalSkillRef` | `TaxonomyCode`, `DisplayLabel` | code non-empty |
 | `LanguageRequirement` | `Language`, `Proficiency` (1–5 or CEFR-style enum) | language non-empty |
 | `SalaryRange` | `Min` (`decimal`), `Max` (`decimal`), `Currency`, `Period` (`Monthly`/`Yearly`) | `Min ≤ Max`; amounts ≥ 0; default currency `BDT` |
-| `ApplicationDeadline` | `DateUtc`, `AutoCloseEnabled` | `DateUtc` must be in the future at creation/publish; see §6.2 invariant 3 |
+| `ApplicationDeadline` | `DateUtc` | `DateUtc` must be in the future at creation/publish; see §6.2 invariant 3. Every active or paused posting expires automatically at this instant. |
 | `JobPostingLink` | `Url` | valid absolute HTTPS URL |
 | `PostingVisibility` | `Level` (`Public`/`Private`/`Targeted`), `TargetingCriteria?` | `TargetingCriteria` non-null & non-empty **iff** `Level == Targeted` |
 | `TargetingCriteria` | `SkillCodes`, `Locations`, `SeekerGroupIds` | at least one criterion non-empty |
@@ -586,7 +591,7 @@ End-to-end, to pattern-match every other status command against:
    e. `posting.Publish(schemaOrg, employerStanding)` — the aggregate enforces: status is `Draft`; employer eligible; `schemaOrg.IsCompliant`; deadline in the future. On any breach it returns a `Result` failure (mapped to `409`/`422`/`403`). On success it sets `SchemaOrg` + `PublishedOnUtc`, transitions to `Active`, and raises the `JobPostingPublished` internal domain event.
    f. `PostingAuditTrailRepository.GetByPostingId(id)` → `PostingAuditTrail`; `trail.RecordStatusChange(employerActor, StatusTransition(Draft, Active), reason: null)`.
    g. `repository.Update(posting)`; `auditRepo.Update(trail)`; `unitOfWork.SaveChanges()` — posting change + audit entry commit together.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline dispatches internal domain events in-process and writes **two** integration events to the outbox in the same transaction: `JobPostingPublishedIntegrationEvent` and `JobPostingStatusChangedIntegrationEvent`. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, dispatch transactional domain handlers and create **two** outbox rows: `JobPostingPublishedIntegrationEvent` and `JobPostingStatusChangedIntegrationEvent`; persist them with the posting and audit entry in one transaction. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes them; BC-6 indexes the posting, BC-7 computes embeddings, BC-10 records the transition.
 6. **Response.** Handler returns `Result` success; the endpoint returns `200`.
 
@@ -594,7 +599,7 @@ End-to-end, to pattern-match every other status command against:
 
 | Story | Key ACs the module must satisfy |
 |---|---|
-| US-3.2.1-01 Create job posting | Structured form fields captured (title, summary, skills via multiple input methods, contract type, deadline + auto-close, work format + location, languages, optional link); incomplete required fields rejected with validation errors. |
+| US-3.2.1-01 Create job posting | Structured form fields captured (title, summary, skills via multiple input methods, contract type, deadline, work format + location, languages, optional link); incomplete required fields rejected with validation errors. Expiry at the deadline is mandatory in MVP; the UI does not present an auto-close toggle. |
 | US-3.2.1-02 Standardize to Schema.org | All fields validated against the Schema.org JobPosting vocabulary; form fields mapped to canonical properties; skills/categories normalised via the `TaxonomyApi` port; non-compliant data rejected on publish; stored representation has no missing required properties. |
 | US-3.2.1-03 Manage visibility & details | Editable fields can be modified and take effect immediately; deadline can be extended (later only); visibility `Public`/`Private`/`Targeted` with targeting criteria; visibility changes effective immediately; every edit recorded in the audit trail. |
 | US-3.2.1-04 Expiration & renewal | Postings auto-expire when the deadline passes (no longer searchable); approaching-expiry signal raised within the configurable threshold (default 7 days); renew creates a **new** posting (new id) with a fresh deadline, original archived; bulk renewal over multiple postings. |
@@ -613,5 +618,5 @@ End-to-end, to pattern-match every other status command against:
 - **Admin moderation is a privileged path, not a BC.** Suspend/remove/restore reuse the status machine; only the `AuditActor.Kind` and a mandatory reason differ. Discuss the alternative (a dedicated Moderation BC) and what would justify it (e.g. moderation queues, reviewer assignment, appeals workflow — none of which are in scope here).
 - **The `JobPostingStatusChanged` vs. named-events question.** This package emits a generic `JobPostingStatusChanged` on every transition *plus* named events (`Published`, `Expired`, `Closed`, `Suspended`, `Reinstated`) for convenience. `Pause`/`Resume` have no named event and rely on the generic one. Discuss: fat generic event vs. a named event per transition — which makes consumers simpler, and which makes the contract more stable?
 - **Renewal as a new aggregate.** `RenewFrom` produces a new `JobPosting` rather than resetting the old one. This keeps each posting's audit trail and identity clean, and matches `US-3.2.1-04 AC-04`. Contrast with an in-place "reactivate" — and why that would muddy the audit story.
-- **Auto-close ambiguity.** `US-3.2.1-01` has an optional "auto-close" toggle while `US-3.2.4-01`/`US-3.2.1-04` describe expiration as unconditional once the deadline passes. This package treats deadline expiry as **always automatic** for `Active`/`Paused` postings and keeps `AutoCloseEnabled` as a stored preference (e.g. for a future "auto-archive after expiry" behaviour). Flagged as a requirements tension to resolve with stakeholders.
+- **Auto-close decision — resolved for MVP.** Deadline expiry is always automatic for `Active` and `Paused` postings. `AutoCloseEnabled` is removed from the domain and persistence model, and the UI does not offer the toggle. A future opt-out requires a new requirements decision and migration rather than carrying an unused flag.
 - **Localization.** Salary defaults to `BDT`; per-jurisdiction Schema.org `validThrough`/`baseSalary` formatting and timezone handling for the audit trail's second-precision timestamps are configuration, not hard-coded.

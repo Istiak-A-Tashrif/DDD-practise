@@ -3,9 +3,15 @@ title: "Domain Event Catalog"
 type: strategic-design
 total_bcs: 12
 generated: 2026-05-14
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Platform Architecture
+reviewer: Tech Lead
 related:
   - "[[BC_Mapping]]"
   - "[[Context_Map]]"
+  - "[[Saga_Catalog]]"
 tags:
   - strategic-design
   - events
@@ -22,6 +28,8 @@ This catalog is the **shared vocabulary** between all bounded contexts. Every BC
 - **PascalCase**, named subject-first: `<Aggregate><WhatHappened>`.
 - **Owned by exactly one BC** — only the owning BC can emit a given event. Other BCs subscribe.
 - **Payload sketch** lists the salient fields, not a complete schema. Treat as the **published language** at the boundary; once published, the shape is a contract.
+- **Envelope and compatibility rules** are mandatory and defined in [[00-Shared-Foundations]] §6.6. Every event carries `EventId`, `EventName`, `EventVersion`, `OccurredOnUtc`, `Producer`, `CorrelationId`, optional `CausationId`, and optional `TraceId`.
+- **PII is minimized and classified.** Secrets and plaintext OTPs are prohibited. Restricted delivery material must use the specifically approved encrypted contract.
 - **Choreography by default.** Most BC-to-BC interactions are event subscriptions. Sagas (orchestration) are reserved for flows that need explicit failure handling or compensation — see [[Saga_Catalog]].
 
 ### Pattern: events vs. commands
@@ -37,8 +45,8 @@ This catalog only lists **events**. Commands are internal to each BC.
 
 | BC | Events emitted | Notable consumers |
 |---|---|---|
-| BC-1 IAM and UAM | 9 | Everyone (auth + lifecycle) |
-| BC-2 Employer Profile | 6 | BC-4, BC-7, BC-9, BC-10 |
+| BC-1 IAM and UAM | 11 | Everyone (auth + lifecycle) |
+| BC-2 Employer Profile | 7 | BC-4, BC-7, BC-9, BC-10 |
 | BC-3 JobSeeker Profile | 8 | BC-7, BC-9, BC-10 |
 | BC-4 Job Postings | 8 | BC-5, BC-6, BC-7, BC-8, BC-9, BC-10 |
 | BC-5 Job Application | 6 | BC-2, BC-3, BC-9, BC-10 |
@@ -46,10 +54,10 @@ This catalog only lists **events**. Commands are internal to each BC.
 | BC-7 Recommendation Engine | 5 | BC-2, BC-3, BC-9, BC-10 |
 | BC-8 External Job Sync | 9 | BC-2, BC-3, BC-4, BC-10 |
 | BC-9 Notification | 5 | BC-10 |
-| BC-10 Reporting | 3 | (mostly internal) |
+| BC-10 Reporting | 4 | BC-9 |
 | BC-11 Administrators Configuration | 3 | BC-3, BC-4, BC-7, BC-8 |
 | BC-12 Content Management | 5 | BC-3, BC-9 |
-| **Total events** | **70** | |
+| **Total domain integration events** | **74** | |
 
 ---
 
@@ -65,9 +73,11 @@ This catalog only lists **events**. Commands are internal to each BC.
 | `UserAccountReinstated` | Admin reinstates suspended account | userId, by, at | BC-2, BC-3, BC-9, BC-10 |
 | `AccountDeactivated` | User self-deactivates | userId, deactivatedAt | BC-2, BC-3, BC-4, BC-5, BC-7, BC-9, BC-10 |
 | `UserLoggedIn` | Successful login | userId, sessionId, channel, at | BC-10 |
+| `UserLoggedOut` | Explicit logout, logout-everywhere, revocation, or session expiry is finalized | userId, sessionId, reason, at | BC-10 |
 | `UserLoginFailed` | Failed login (audit signal) | identifier, reason, at | BC-10 |
 | `PasswordReset` | User completed password reset | userId, at | BC-9, BC-10 |
 | `RoleAssigned` | Role/permission grant | userId, role, by, at | BC-10 |
+| `OtpRequested` | Activation, reset, or SMS-MFA challenge issued | userId, otpChallengeId, purpose, encryptedDeliveryPayload, keyId, expiresOnUtc | BC-9 |
 
 ### Consumes
 
@@ -89,6 +99,7 @@ This catalog only lists **events**. Commands are internal to each BC.
 | `EmployerVerificationRequested` | Verification submitted | employerId, registryRef, at | BC-8 |
 | `EmployerVerified` | Verification badge granted | employerId, verifiedAt, evidenceRef | BC-4, BC-9, BC-10 |
 | `EmployerVerificationFailed` | Verification rejected | employerId, reason, at | BC-9, BC-10 |
+| `EmployerManualVerificationRequired` | Automatic verification cannot decide and manual review is required | employerId, reason, evidenceRef, at | BC-9, BC-10 |
 | `CandidateSavedToTalentPool` | Employer shortlists a candidate | employerId, jobSeekerId, poolId, at | BC-3, BC-9, BC-10 |
 
 ### Consumes
@@ -269,7 +280,8 @@ A long list — Notification subscribes broadly:
 
 | Event | Source | Action |
 |---|---|---|
-| `UserRegistered`, `UserAccountActivated`, `PasswordReset` | BC-1 | Send welcome / activation / reset emails |
+| `UserRegistered`, `UserAccountActivated`, `PasswordReset` | BC-1 | Send welcome / activation / reset confirmations |
+| `OtpRequested` | BC-1 | Decrypt short-lived delivery material in memory and deliver the OTP |
 | `EmployerVerified` / `EmployerVerificationFailed` | BC-2 | Notify employer |
 | `JobPostingExpired` / `JobPostingClosed` / `JobPostingSuspended` | BC-4 | Notify employer + applicants |
 | `ApplicationSubmitted` | BC-5 | Confirm to seeker, alert employer |
@@ -293,10 +305,19 @@ Reporting is a Conformist consumer of essentially every domain event in the plat
 | `ReportGenerated` | A report run finishes | reportId, definitionId, byUser, at | BC-9 (notify requester) |
 | `ScheduledReportRun` | Cron-triggered report execution | scheduleId, reportId, at | BC-9 |
 | `ActivityRetentionApplied` | Retention policy purged old data | scope, recordsPurged, at | BC-10 (audit), BC-9 (admin notice) |
+| `PerformanceAlertRaised` | A configured performance rule opens or escalates an incident | alertId, metricKey, severity, observedValue, threshold, at | BC-9 |
 
 ### Consumes
 
 Effectively *all* events from all BCs. Treat the entire catalog above as Reporting's input feed.
+
+Reporting also consumes the infrastructure-owned `SystemMetricSampled` telemetry contract:
+
+| External telemetry event | Producer | Payload sketch | Purpose |
+|---|---|---|---|
+| `SystemMetricSampled` | Host observability adapter | metricKey, value, unit, dimensions, sampledAt | Build performance buckets and evaluate alert rules |
+
+`SystemMetricSampled` uses the standard event envelope and inbox semantics but is not counted as a BC-owned domain event.
 
 ---
 
@@ -350,14 +371,14 @@ Each named saga from [[BC_Mapping]] threads a sequence of these events together.
 | PartnerJobIngestSaga | `ExternalJobIngested` (BC-8) | `JobPostingCreated`/`Updated` (BC-4) → `EmbeddingsRefreshed` (BC-7) |
 | AccountDeactivationCascade | `AccountDeactivated` (BC-1) | profile hide events (BC-2/3) → `JobPostingClosed` / `ApplicationWithdrawn` → `NotificationDispatched` |
 
-Full saga definitions (steps, compensations, orchestration vs. choreography choice) belong in `Saga_Catalog.md` — propose to write next.
+Full saga definitions, ownership, correlation, timeouts, retries, and compensations are in [[Saga_Catalog]].
 
 ## Open design questions for class
 
 1. **Granular vs. unified status events.** `ApplicationStatusChanged` carries a `fromStatus`/`toStatus` payload; the alternative is one event per transition (`ApplicationShortlisted`, `ApplicationRejected`, …). Trade-off: subscriber simplicity vs. catalog explosion.
 2. **Should `ResumeParsed` live in BC-3 or BC-7?** Current placement: BC-3 emits it, BC-7 consumes. Defensible the other way (BC-7 owns parsing as part of its ML pipeline). Worth contrasting in lecture.
-3. **Where should ops/system events live (sync errors, performance alerts)?** Currently split: BC-8 emits sync errors, BC-7 emits embedding metrics. An argument exists for a separate Telemetry BC (rejected during BC list selection — see history).
-4. **Event versioning.** What happens when `JobPostingPublished` adds a new field? Two practical schools — additive-only (deprecate fields, never break) vs. versioned (`JobPostingPublishedV2`). A short-course favorite.
+3. **Where should ops/system events live?** Decision: business-owned operational facts remain with their BC; raw `SystemMetricSampled` telemetry is produced by the host observability adapter and consumed through the same inbox contract. No Telemetry BC is introduced for MVP.
+4. **Event versioning.** Decision: follow [[00-Shared-Foundations]] §6.6—compatible additions retain the version; breaking shape or semantic changes create a new version with a migration window.
 5. **Choreography depth.** With ~70 events flying around, can a new engineer understand the system? When does choreography become spaghetti and demand orchestration via a saga?
 
 ## Method note

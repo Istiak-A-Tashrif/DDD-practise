@@ -6,6 +6,11 @@ bc_name: Administrators Configuration
 bc_class: generic
 stack: "language-neutral — see [[00-Shared-Foundations]] (Target Stack declared there)"
 generated: 2026-05-15
+last_reviewed: 2026-07-26
+document_version: 1.1.0
+status: approved-for-implementation
+owner: Platform Administration Team
+reviewer: Platform Architecture
 related:
   - "[[00-Shared-Foundations]]"
   - "[[BC_Mapping]]"
@@ -25,7 +30,7 @@ tags:
 
 ## 0. How to use this package
 
-Build a single module, `AdministratorsConfiguration`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the Target Stack (§1 there), the neutral notation (§2), the type vocabulary (§3), the 5-layer structure (§4), the shared-kernel building blocks (§5), the cross-cutting conventions — outbox/inbox, domain-event dispatch, persistence rules (§6) — and the testing strategy (§7). If the Target Stack block in that file is blank, ask the implementer to fill it in before writing any code.
+Build a single module, `AdministratorsConfiguration`, inside a modular monolith. **First, read [[00-Shared-Foundations]]** — it declares the approved Target Stack (§1), notation (§2), type vocabulary (§3), layering (§4), shared-kernel building blocks (§5), cross-cutting conventions (§6), and testing strategy (§7).
 
 Then work through this package in section order: model the Domain layer first (§5–8), then the Application layer (§10), then persistence (§11), then the API (§12). Write tests as specified in §13. §14 is a full worked vertical slice — pattern-match against it.
 
@@ -497,7 +502,7 @@ End-to-end, to pattern-match every other command against:
    a. `TaxonomyRepository.GetByKindWithTerms(TaxonomyKind.Skills)` → the `Taxonomy` aggregate with its term list.
    b. `taxonomy.AddTerm(TermCode.Create("SKILL.RUST").Value, "Rust", SkillCategory.Hard, parentCode: null)` — the aggregate runs `TermCodeValidator` (prefix `SKILL.` matches `Skills` ✓), checks no existing `SKILL.RUST` (✓), no parent to validate, then appends the `TaxonomyTerm` as `Active`, calls `IncrementVersion()` (`Version: 7 → 8`), and raises domain events `TaxonomyTermAdded` and `TaxonomyUpdated`.
    c. `repository.Update(taxonomy)`; `unitOfWork.SaveChanges()`.
-4. **Domain-event / outbox step.** After the unit of work is saved, the mediator pipeline dispatches the internal domain events in-process (which invalidates the `TaxonomyApi` cache) and writes `TaxonomyTermAddedIntegrationEvent` and `TaxonomyUpdatedIntegrationEvent { Version: 8, ChangeSummary: "1 term added" }` into `outbox_messages` — same transaction. ([[00-Shared-Foundations]] §6.1–6.2.)
+4. **Transactional event / outbox step.** Before commit, create `TaxonomyTermAddedIntegrationEvent` and `TaxonomyUpdatedIntegrationEvent { Version: 8, ChangeSummary: "1 term added" }` outbox rows and persist them with the taxonomy change. Invalidate the `TaxonomyApi` cache only after commit. ([[00-Shared-Foundations]] §6.1–6.3.)
 5. **Relay.** The background outbox relay publishes both integration events; BC-3, BC-4, BC-6, BC-7 receive `TaxonomyTermAdded`; BC-8 and BC-10 also receive `TaxonomyUpdated`.
 6. **Response.** Handler returns `Result` success; the endpoint returns `201` with `"SKILL.RUST"`.
 
